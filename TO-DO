@@ -1,0 +1,22 @@
+Generation de clés privée/ publique
+Creation de compte
+(KDF) hachage du mot de passe en utilisant un algorithme de hashage basé sur une fonction éponge
+Autorité de certification (Preuve de connaissance) ZPK
+Diffie-Hellman (échange de clés entre l'utilisateur et le serveur)
+Implementation de Cobra
+
+
+****************************************************************************
+librairies autorisées : os, bitarray, numpy
+
+MENU:
+chiffrement et déchiffrement symétrique ?? Choix ->1<- : 
+pour la création d’un couple de clés publique / privée (Choix ->2<-), ??
+pour le hachage (Choix ->3<-), ??
+la preuve de travail (Choix ->4<-), ?? 
+la génération et la vérification d’une signature (Choix ->5<-). ??
+
+****************************************************************************
+
+Users->Alice | Autorité de certification-> | Coffre-fort->file_X | Logs
+
