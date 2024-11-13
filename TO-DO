@@ -4,6 +4,17 @@ Creation de compte
 Autorité de certification (Preuve de connaissance) ZPK
 Diffie-Hellman (échange de clés entre l'utilisateur et le serveur)
 Implementation de Cobra
+--------------------------------------------------------------------------------------------
+
+Génération de paires de clés RSA (publique/privée) : generate_key_pair
+Fonction de dérivation de clé (KDF) : key_derivation_function
+Chiffrement/Déchiffrement RSA : encrypt_rsa, decrypt_rsa
+Chiffrement/Déchiffrement COBRA (modifié de Serpent) : encrypt_cobra, decrypt_cobra
+ZKP Protocole Schnorr / Guillou-Quisquater : zkp_schnorr, zkp_guillou_quisquater
+Échange de clés Diffie-Hellman : diffie_hellman_key_exchange
+Authentification HMAC : hmac_auth
+Fonction de hashage personnalisée : custom_hash
+Pseudo-générateur de nombres sécurisés : crypto_secure_prng
 
 
 ****************************************************************************
