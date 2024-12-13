@@ -1,23 +1,18 @@
 import struct
+from Crypto.Util.number import bytes_to_long, long_to_bytes
 
 # Constantes
 ROUNDS = 32
-PHI = 0x9E3779B9  # Constante pour générer les sous-clés
-SBOX = [3, 8, 15, 1, 10, 6, 5, 11, 14, 13, 4, 2, 7, 0, 9, 12]  # S-box simplifiée
+PHI = 0x9E3779B9  # Constante utilisée pour générer les sous-clés
+BLOCK_SIZE = 16  # Taille des blocs (128 bits)
 
-# Fonction de rotation circulaire à gauche
-def rotate_left(value, shift, bits=32):
-    return ((value << shift) & (2**bits - 1)) | (value >> (bits - shift))
-
-# Transformation linéaire simplifiée
-def linear_transformation(block):
-    block[0] = rotate_left(block[0], 13)
-    block[2] = rotate_left(block[2], 3)
-    block[1] ^= block[0] ^ block[2]
-    block[3] ^= block[2] ^ (block[0] << 3)
-    block[1] = rotate_left(block[1], 1)
-    block[3] = rotate_left(block[3], 7)
-    return block
+# S-Boxes (simplifiées pour démonstration)
+SBOXES = [
+    [3, 8, 15, 1, 10, 6, 5, 11, 14, 13, 4, 2, 7, 0, 9, 12],
+    [15, 12, 2, 7, 9, 0, 5, 10, 1, 14, 3, 8, 11, 6, 4, 13],
+    [7, 13, 10, 14, 15, 6, 4, 9, 1, 5, 0, 11, 12, 8, 2, 3],
+    [12, 9, 15, 1, 4, 3, 10, 7, 11, 6, 13, 0, 5, 2, 14, 8],
+]
 
 # Génération des sous-clés
 def generate_subkeys(key):
@@ -25,82 +20,95 @@ def generate_subkeys(key):
     for i in range(len(key)):
         w[i] = key[i]
     for i in range(len(key), len(w)):
-        w[i] = rotate_left(w[i - 8] ^ w[i - 5] ^ w[i - 3] ^ w[i - 1] ^ PHI ^ i, 11)
-    return [w[i:i+4] for i in range(0, len(w), 4)]
+        w[i] = ((w[i - 8] ^ w[i - 5] ^ w[i - 3] ^ w[i - 1] ^ PHI ^ i) << 11) & 0xFFFFFFFF
+    return [w[i:i + 4] for i in range(0, len(w), 4)]
 
-# Application de la S-box
-def apply_sbox(sbox, block):
-    return [sbox[value % len(sbox)] for value in block]
+# S-Box transformation
+def apply_sbox(block, sbox):
+    return [sbox[b % len(sbox)] for b in block]
 
-# Chiffrement Serpent
-def serpent_encrypt(plaintext, subkeys):
-    state = plaintext[:]
+# Transformation linéaire
+def linear_transformation(block):
+    block[0] = ((block[0] << 13) | (block[0] >> 19)) & 0xFFFFFFFF
+    block[2] = ((block[2] << 3) | (block[2] >> 29)) & 0xFFFFFFFF
+    block[1] ^= block[0] ^ block[2]
+    block[3] ^= block[2] ^ (block[0] << 3)
+    block[1] = ((block[1] << 1) | (block[1] >> 31)) & 0xFFFFFFFF
+    block[3] = ((block[3] << 7) | (block[3] >> 25)) & 0xFFFFFFFF
+    return block
+
+# Transformation linéaire inverse
+def linear_transformation_inverse(block):
+    block[3] = ((block[3] >> 7) | (block[3] << 25)) & 0xFFFFFFFF
+    block[1] = ((block[1] >> 1) | (block[1] << 31)) & 0xFFFFFFFF
+    block[3] ^= block[2] ^ (block[0] << 3)
+    block[1] ^= block[0] ^ block[2]
+    block[2] = ((block[2] >> 3) | (block[2] << 29)) & 0xFFFFFFFF
+    block[0] = ((block[0] >> 13) | (block[0] << 19)) & 0xFFFFFFFF
+    return block
+
+# Chiffrement d'un bloc
+def serpent_encrypt_block(block, subkeys):
     for round_num in range(ROUNDS):
-        state = [state[i] ^ subkeys[round_num][i] for i in range(4)]
-        state = apply_sbox(SBOX, state)
-        state = linear_transformation(state)
-    return state
+        block = [block[i] ^ subkeys[round_num][i] for i in range(4)]
+        block = apply_sbox(block, SBOXES[round_num % len(SBOXES)])
+        block = linear_transformation(block)
+    block = [block[i] ^ subkeys[ROUNDS][i] for i in range(4)]
+    return block
 
-# Déchiffrement Serpent
-def serpent_decrypt(ciphertext, subkeys):
-    state = ciphertext[:]
+# Déchiffrement d'un bloc
+def serpent_decrypt_block(block, subkeys):
+    block = [block[i] ^ subkeys[ROUNDS][i] for i in range(4)]
     for round_num in range(ROUNDS - 1, -1, -1):
-        state = linear_transformation(state)
-        state = apply_sbox(SBOX, state)
-        state = [state[i] ^ subkeys[round_num][i] for i in range(4)]
-    return state
+        block = linear_transformation_inverse(block)
+        block = apply_sbox(block, SBOXES[round_num % len(SBOXES)][::-1])
+        block = [block[i] ^ subkeys[round_num][i] for i in range(4)]
+    return block
 
-# Conversion de texte en blocs de 128 bits
-def text_to_blocks(text):
-    data = text.encode('utf-8')
-    blocks = []
-    for i in range(0, len(data), 16):
-        block = data[i:i+16]
-        while len(block) < 16:  # Padding pour remplir 128 bits
-            block += b'\x00'
-        blocks.append(list(struct.unpack('<4I', block)))
-    return blocks
-
-# Conversion de blocs de 128 bits en texte
-def blocks_to_text(blocks):
-    text = b''
-    for block in blocks:
-        text += struct.pack('<4I', *block)
-    return text.rstrip(b'\x00').decode('utf-8')
-
-# Chiffrement d'un fichier texte
+# Lecture d'un fichier pour le chiffrement
 def encrypt_file(input_file, output_file, key):
-    with open(input_file, 'r', encoding='utf-8') as f:
-        plaintext = f.read()
+    with open(input_file, 'rb') as f:
+        data = f.read()
 
-    subkeys = generate_subkeys(key)
-    blocks = text_to_blocks(plaintext)
-    encrypted_blocks = [serpent_encrypt(block, subkeys) for block in blocks]
+    # Diviser les données en blocs
+    blocks = [data[i:i + BLOCK_SIZE] for i in range(0, len(data), BLOCK_SIZE)]
+    padded_last_block = blocks[-1] + bytes(BLOCK_SIZE - len(blocks[-1]))
+    blocks[-1] = padded_last_block
 
+    key_long = list(bytes_to_long(key.encode()))
+    subkeys = generate_subkeys(key_long)
+
+    encrypted_blocks = [serpent_encrypt_block(list(struct.unpack('<4I', block)), subkeys) for block in blocks]
+
+    # Écriture du fichier chiffré
     with open(output_file, 'wb') as f:
         for block in encrypted_blocks:
             f.write(struct.pack('<4I', *block))
-    print(f"Fichier '{input_file}' chiffré en '{output_file}'.")
+    print(f"Fichier '{input_file}' chiffré avec succès dans '{output_file}'.")
 
-# Déchiffrement d'un fichier texte
+# Lecture d'un fichier pour le déchiffrement
 def decrypt_file(input_file, output_file, key):
     with open(input_file, 'rb') as f:
-        encrypted_data = f.read()
+        data = f.read()
 
-    subkeys = generate_subkeys(key)
-    blocks = [list(struct.unpack('<4I', encrypted_data[i:i+16])) for i in range(0, len(encrypted_data), 16)]
-    decrypted_blocks = [serpent_decrypt(block, subkeys) for block in blocks]
-    decrypted_text = blocks_to_text(decrypted_blocks)
+    blocks = [struct.unpack('<4I', data[i:i + BLOCK_SIZE]) for i in range(0, len(data), BLOCK_SIZE)]
 
-    with open(output_file, 'w', encoding='utf-8') as f:
-        f.write(decrypted_text)
-    print(f"Fichier '{input_file}' déchiffré en '{output_file}'.")
+    key_long = list(bytes_to_long(key.encode()))
+    subkeys = generate_subkeys(key_long)
 
-# Exemple d'utilisation
+    decrypted_blocks = [serpent_decrypt_block(list(block), subkeys) for block in blocks]
+
+    # Écriture du fichier déchiffré
+    with open(output_file, 'wb') as f:
+        for block in decrypted_blocks:
+            f.write(bytearray(struct.pack('<4I', *block)))
+    print(f"Fichier '{input_file}' déchiffré avec succès dans '{output_file}'.")
+
+# Fonction principale
 def main():
-    key = [0x01234567, 0x89ABCDEF, 0xFEDCBA98, 0x76543210]  # Clé de 128 bits
-    encrypt_file('input.txt', 'encrypted.bin', key)  # Chiffrer le fichier
-    decrypt_file('encrypted.bin', 'decrypted.txt', key)  # Déchiffrer le fichier
+    key = "securekey1234567"  # Clé de 16 octets
+    encrypt_file("input.txt", "encrypted.bin", key)
+    decrypt_file("encrypted.bin", "decrypted.txt", key)
 
 if __name__ == "__main__":
     main()
