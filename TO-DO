@@ -6,14 +6,14 @@ Diffie-Hellman (échange de clés entre l'utilisateur et le serveur)
 Implementation de Cobra
 --------------------------------------------------------------------------------------------
 
-Génération de paires de clés RSA (publique/privée) : generate_key_pair (Assine)
-Fonction de dérivation de clé (KDF) : key_derivation_function (Assine)
-Chiffrement/Déchiffrement RSA : encrypt_rsa, decrypt_rsa (Anta)
+Génération de paires de clés RSA (publique/privée) : generate_key_pair (Assine) V
+Fonction de dérivation de clé (KDF) : key_derivation_function (Assine) V
+Chiffrement/Déchiffrement RSA : encrypt_rsa, decrypt_rsa (Anta) V
 Chiffrement/Déchiffrement COBRA (modifié de Serpent) : encrypt_cobra, decrypt_cobra (Laye)
-ZKP Protocole Schnorr / Guillou-Quisquater : zkp_schnorr, zkp_guillou_quisquater
-Échange de clés Diffie-Hellman : diffie_hellman_key_exchange (Laye)
+ZKP Protocole Schnorr / Guillou-Quisquater : zkp_schnorr, zkp_guillou_quisquater 
+Échange de clés Diffie-Hellman : diffie_hellman_key_exchange (Laye) V
 Authentification HMAC : hmac_auth
-Fonction de hashage personnalisée : custom_hash
+Fonction de hashage personnalisée : custom_hash 
 Pseudo-générateur de nombres sécurisés : crypto_secure_prng (Anta)
 
 
