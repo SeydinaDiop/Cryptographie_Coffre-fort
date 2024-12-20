@@ -1,0 +1,107 @@
+import os
+import struct
+
+# Constantes
+ROUNDS = 32
+PHI = 0x9E3779B9
+BLOCK_SIZE = 16  # Taille d'un bloc en octets (128 bits)
+
+# S-Boxes (simplifiées)
+SBOXES = [
+    [3, 8, 15, 1, 10, 6, 5, 11, 14, 13, 4, 2, 7, 0, 9, 12],
+    [15, 12, 2, 7, 9, 0, 5, 10, 1, 14, 3, 8, 11, 6, 4, 13],
+    [7, 13, 10, 14, 15, 6, 4, 9, 1, 5, 0, 11, 12, 8, 2, 3],
+    [12, 9, 15, 1, 4, 3, 10, 7, 11, 6, 13, 0, 5, 2, 14, 8],
+]
+
+def generate_subkeys(key):
+    """Génère les sous-clés pour le chiffrement."""
+    w = [0] * (4 * (ROUNDS + 1))
+    for i in range(len(key)):
+        w[i] = key[i]
+    for i in range(len(key), len(w)):
+        w[i] = ((w[i - 8] ^ w[i - 5] ^ w[i - 3] ^ w[i - 1] ^ PHI ^ i) & 0xFFFFFFFF)
+    return [w[i:i + 4] for i in range(0, len(w), 4)]
+
+def add_padding(data):
+    padding_len = BLOCK_SIZE - (len(data) % BLOCK_SIZE)
+    return data + bytes([padding_len] * padding_len)
+
+def remove_padding(data):
+    padding_len = data[-1]
+    if padding_len == 0 or padding_len > BLOCK_SIZE:
+        raise ValueError("Padding invalide détecté : taille incorrecte.")
+    if not all(p == padding_len for p in data[-padding_len:]):
+        raise ValueError("Padding invalide détecté : contenu incorrect.")
+    return data[:-padding_len]
+
+def serpent_encrypt_block(block, subkeys):
+    for round_num in range(ROUNDS):
+        block = [block[i] ^ subkeys[round_num][i] for i in range(4)]
+    block = [block[i] ^ subkeys[ROUNDS][i] for i in range(4)]
+    return block
+
+def serpent_decrypt_block(block, subkeys):
+    block = [block[i] ^ subkeys[ROUNDS][i] for i in range(4)]
+    for round_num in range(ROUNDS - 1, -1, -1):
+        block = [block[i] ^ subkeys[round_num][i] for i in range(4)]
+    return block
+
+def process_file(input_file, output_file, key, mode):
+    try:
+        with open(input_file, 'rb') as f:
+            data = f.read()
+    except FileNotFoundError:
+        print(f"Erreur : Le fichier '{input_file}' n'existe pas.")
+        return
+
+    if mode == "encrypt":
+        data = add_padding(data)
+    elif mode == "decrypt" and len(data) % BLOCK_SIZE != 0:
+        print(f"Erreur : La taille du fichier '{input_file}' est incorrecte pour le déchiffrement.")
+        return
+
+    key_bytes = [ord(c) for c in key]
+    subkeys = generate_subkeys(key_bytes)
+    blocks = [data[i:i + BLOCK_SIZE] for i in range(0, len(data), BLOCK_SIZE)]
+    processed_blocks = []
+
+    for block in blocks:
+        block = list(struct.unpack('<4I', block))
+        processed_block = serpent_encrypt_block(block, subkeys) if mode == "encrypt" else serpent_decrypt_block(block, subkeys)
+        processed_blocks.append(struct.pack('<4I', *processed_block))
+
+    result = b''.join(processed_blocks)
+
+    if mode == "decrypt":
+        try:
+            result = remove_padding(result)
+        except ValueError as e:
+            print(f"Erreur de déchiffrement : {e}")
+            with open(output_file, 'wb') as f:
+                f.write(b"")
+            return
+
+    with open(output_file, 'wb') as f:
+        f.write(result)
+    print(f"Fichier '{output_file}' créé avec succès.")
+
+def main():
+    key = "securekey1234567"  # Clé simple
+    input_file = "input.txt"
+    encrypted_file = "encrypted.bin"
+    decrypted_file = "decrypted.txt"
+
+    if not os.path.exists(input_file):
+        with open(input_file, 'w') as f:
+            f.write("Ceci est un test pour le chiffrement Cobra.")
+
+    print("\n=== Chiffrement du fichier ===")
+    process_file(input_file, encrypted_file, key, "encrypt")
+
+    print("\n=== Déchiffrement du fichier ===")
+    process_file(encrypted_file, decrypted_file, key, "decrypt")
+
+if __name__ == "__main__":
+    main()
+
