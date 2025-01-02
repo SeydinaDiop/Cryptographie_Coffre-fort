@@ -1,0 +1,74 @@
+import random
+
+# Fonction de hachage simple
+def simple_hash(message):
+    hashed = 0
+    for char in message:
+        hashed = (hashed * 31 + ord(char)) % 65537
+    return hashed
+
+# Fonction pour générer un certificat en utilisant Schnorr
+def generate_schnorr_certificate(private_key, message, p, g):
+    k = random.randint(1, p - 2)  # Choisir k aléatoire
+    r = pow(g, k, p)  # Engagement
+    hashed_message = simple_hash(message)
+    c = (hashed_message + r) % (p - 1)  # Hash combiné
+    s = (k + c * private_key) % (p - 1)  # Signature
+
+    print(f"[Génération] Engagement (r): {r}, Hash combiné (c): {c}, Signature (s): {s}, k: {k}, Private Key: {private_key}")
+    return {"message": message, "r": r, "s": s, "k": k}
+
+# Fonction pour vérifier un certificat Schnorr
+def verify_schnorr_certificate(public_key, certificate, p, g):
+    r = certificate["r"]
+    s = certificate["s"]
+    message = certificate["message"]
+
+    hashed_message = simple_hash(message)
+    c = (hashed_message + r) % (p - 1)  # Hash combiné
+    left = pow(g, s, p)  # g^s mod p
+    right = (r * pow(public_key, c, p)) % p  # r * y^c mod p
+
+    print(f"[Vérification] g^s mod p = {left}, r * y^c mod p = {right}, Hash combiné (c): {c}")
+    return left == right
+
+# Débogage pour authentification complète
+def full_authentication(client_private_key, server_private_key, p, g, message):
+    print("--- Authentification Client ---> Serveur ---")
+    client_public_key = pow(g, client_private_key, p)
+    client_certificate = generate_schnorr_certificate(client_private_key, message, p, g)
+    client_result = verify_schnorr_certificate(pow(g, server_private_key, p), client_certificate, p, g)
+
+    if client_result:
+        print("Le client est authentifié avec succès par le serveur.")
+    else:
+        print("Échec de l'authentification du client par le serveur.")
+
+    print("\n--- Authentification Serveur ---> Client ---")
+    server_public_key = pow(g, server_private_key, p)
+    server_certificate = generate_schnorr_certificate(server_private_key, message, p, g)
+    server_result = verify_schnorr_certificate(client_public_key, server_certificate, p, g)
+
+    if server_result:
+        print("Le serveur est authentifié avec succès par le client.")
+    else:
+        print("Échec de l'authentification du serveur par le client.")
+
+    return client_result and server_result
+
+# Paramètres pour Schnorr
+p = 23  # Un nombre premier
+g = 5   # Générateur pour le groupe multiplicatif
+
+# Clés privées des participants
+client_private_key = 14  # Fixe pour traçabilité
+server_private_key = 14  # Fixe pour traçabilité
+
+# Message utilisé pour la vérification
+message = "Certificat d'authentification"
+
+# Authentification complète
+if full_authentication(client_private_key, server_private_key, p, g, message):
+    print("Authentification double sens réussie.")
+else:
+    print("Échec de l'authentification double sens.")
