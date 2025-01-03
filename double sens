@@ -1,0 +1,118 @@
+import random
+import getpass
+
+# Fichier pour stocker les utilisateurs
+USER_DB_FILE = "user_db.txt"
+
+# Fonction de hachage simple
+def simple_hash(message):
+    hashed = 0
+    for char in message:
+        hashed = (hashed * 31 + ord(char)) % 65537
+    return hashed
+
+# Fonction pour dériver une clé privée à partir d'un mot de passe
+def derive_private_key(password, p):
+    rate = 32
+    capacity = 64
+    rounds = 10
+    state = bytearray(rate + capacity)
+    for i in range(0, len(password), rate):
+        block = password[i:i + rate].encode('utf-8')
+        for j in range(len(block)):
+            state[j] ^= block[j]
+        state = permutation(state, rounds)
+    output = bytearray()
+    while len(output) < rate:
+        output.extend(state[:rate])
+        state = permutation(state, rounds)
+    hashed_password = int.from_bytes(output[:rate], "big")
+    return hashed_password % (p - 1)
+
+# Fonction de permutation
+def permutation(state, rounds):
+    constants = [0xA3, 0x5F, 0xC7, 0x1D, 0x9B, 0x4E, 0x7A, 0xD1]
+    for _ in range(rounds):
+        for i in range(len(state)):
+            state[i] = ((state[i] << 3) & 0xFF) | ((state[i] >> 5) & 0x07)
+            state[i] ^= constants[i % len(constants)]
+    return state
+
+# Fonction pour lire les utilisateurs depuis le fichier
+def read_users():
+    users = {}
+    try:
+        with open(USER_DB_FILE, "r") as f:
+            for line in f:
+                username, password = line.strip().split("|")
+                users[username] = password
+    except FileNotFoundError:
+        print(f"Erreur : Le fichier {USER_DB_FILE} est introuvable.")
+    return users
+
+# Fonction pour générer un certificat Schnorr
+def generate_schnorr_certificate(private_key, message, p, g):
+    k = random.randint(1, p - 2)
+    r = pow(g, k, p)
+    hashed_message = simple_hash(message)
+    c = (hashed_message + r) % (p - 1)
+    s = (k + c * private_key) % (p - 1)
+    return {"message": message, "r": r, "s": s}
+
+# Fonction pour vérifier un certificat Schnorr
+def verify_schnorr_certificate(public_key, certificate, p, g):
+    r = certificate["r"]
+    s = certificate["s"]
+    message = certificate["message"]
+    hashed_message = simple_hash(message)
+    c = (hashed_message + r) % (p - 1)
+    left = pow(g, s, p)
+    right = (r * pow(public_key, c, p)) % p
+    return left == right
+
+# Authentification seule
+def authenticate_user(server_private_key, p, g, message):
+    username = input("Entrez votre nom d'utilisateur pour l'authentification : ")
+    password = getpass.getpass("Entrez votre mot de passe pour l'authentification : ")
+
+    # Charger les utilisateurs
+    users = read_users()
+    if username not in users:
+        print("Utilisateur non trouvé.")
+        return False
+    if users[username] != password:
+        print("Échec : le mot de passe ne correspond pas.")
+        return False
+
+    # Dériver la clé privée du client
+    client_private_key = derive_private_key(password, p)
+    client_public_key = pow(g, client_private_key, p)
+    server_public_key = pow(g, server_private_key, p)
+
+    # Authentification Client ---> Serveur
+    client_certificate = generate_schnorr_certificate(client_private_key, message, p, g)
+    if verify_schnorr_certificate(server_public_key, client_certificate, p, g):
+        print("Le client est authentifié avec succès par le serveur.")
+    else:
+        print("Échec de l'authentification du client par le serveur.")
+        return False
+
+    # Authentification Serveur ---> Client
+    server_certificate = generate_schnorr_certificate(server_private_key, message, p, g)
+    if verify_schnorr_certificate(client_public_key, server_certificate, p, g):
+        print("Le serveur est authentifié avec succès par le client.")
+    else:
+        print("Échec de l'authentification du serveur par le client.")
+        return False
+
+    print("Authentification double sens réussie.")
+    return True
+
+# Paramètres pour Schnorr
+p = 23
+g = 5
+server_private_key = 14
+message = "Certificat d'authentification"
+
+# Authentification
+authenticate_user(server_private_key, p, g, message)
