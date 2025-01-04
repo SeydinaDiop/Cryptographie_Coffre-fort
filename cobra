@@ -1,226 +1,138 @@
 import os
 import struct
-import hash
 
 # Constantes
 ROUNDS = 32
 PHI = 0x9E3779B9
 BLOCK_SIZE = 16  # Taille d'un bloc en octets (128 bits)
 
-# S-Boxes (simplifiées)
-SBOXES = [
-    [3, 8, 15, 1, 10, 6, 5, 11, 14, 13, 4, 2, 7, 0, 9, 12],
-    [15, 12, 2, 7, 9, 0, 5, 10, 1, 14, 3, 8, 11, 6, 4, 13],
-    [7, 13, 10, 14, 15, 6, 4, 9, 1, 5, 0, 11, 12, 8, 2, 3],
-    [12, 9, 15, 1, 4, 3, 10, 7, 11, 6, 13, 0, 5, 2, 14, 8],
-]
+def left_rotate(value, shift, bit_width=32):
+    """Effectue une rotation circulaire à gauche sur une valeur."""
+    return ((value << shift) | (value >> (bit_width - shift))) & (2**bit_width - 1)
 
+def right_rotate(value, shift, bit_width=32):
+    """Effectue une rotation circulaire à droite sur une valeur."""
+    return ((value >> shift) | (value << (bit_width - shift))) & (2**bit_width - 1)
 
 def add_padding(data):
+    """Ajoute le padding PKCS7"""
     padding_len = BLOCK_SIZE - (len(data) % BLOCK_SIZE)
-    return data + bytes([padding_len] * padding_len)
+    padded_data = data + bytes([padding_len] * padding_len)
+    print(f"Data après padding : {padded_data}, Longueur du padding : {padding_len}")
+    return padded_data
 
 def remove_padding(data):
+    """Retire le padding PKCS7"""
+    if not data:
+        raise ValueError("Données vides")
     padding_len = data[-1]
+    print(f"Padding détecté : {padding_len}, Taille des données : {len(data)}")
     if padding_len == 0 or padding_len > BLOCK_SIZE:
-        raise ValueError("Padding invalide détecté : taille incorrecte.")
+        raise ValueError("Padding invalide détecté : taille incorrecte")
+    if len(data) < padding_len:
+        raise ValueError("Données plus courtes que le padding")
     if not all(p == padding_len for p in data[-padding_len:]):
-        raise ValueError("Padding invalide détecté : contenu incorrect.")
+        print(f"Contenu du padding invalide : {data[-padding_len:]}")
+        raise ValueError("Padding invalide détecté : contenu incorrect")
     return data[:-padding_len]
 
 def generate_subkeys(key):
-    w = [0] * (4 * (ROUNDS + 1))
-    for i in range(len(key)):
-        w[i] = key[i]
-    for i in range(len(key), len(w)):
-        wi = (w[i - 8] ^ w[i - 5] ^ w[i - 3] ^ w[i - 1] ^ PHI ^ i) & 0xFFFFFFFF
-        wi = ((wi << 11) | (wi >> (32 - 11))) & 0xFFFFFFFF
-        w[i] = wi
-    return [w[i:i + 4] for i in range(0, len(w), 4)]
-
-# Application des S-Boxes
-def apply_sbox(block, sbox):
-    return [sbox[b % 16] for b in block]
-
-# Transformation linéaire
-def linear_transformation(block):
-    block[0] = ((block[0] << 13) | (block[0] >> 19)) & 0xFFFFFFFF
-    block[2] = ((block[2] << 3) | (block[2] >> 29)) & 0xFFFFFFFF
-    block[1] ^= block[0] ^ block[2]
-    block[3] ^= block[2] ^ (block[0] << 3)
-    block[1] = ((block[1] << 1) | (block[1] >> 31)) & 0xFFFFFFFF
-    block[3] = ((block[3] << 7) | (block[3] >> 25)) & 0xFFFFFFFF
-    return block
-
-# Transformation linéaire inverse
-def linear_transformation_inverse(block):
-    block[3] = ((block[3] >> 7) | (block[3] << 25)) & 0xFFFFFFFF
-    block[1] = ((block[1] >> 1) | (block[1] << 31)) & 0xFFFFFFFF
-    block[3] ^= block[2] ^ (block[0] << 3)
-    block[1] ^= block[0] ^ block[2]
-    block[2] = ((block[2] >> 3) | (block[2] << 29)) & 0xFFFFFFFF
-    block[0] = ((block[0] >> 13) | (block[0] << 19)) & 0xFFFFFFFF
-    return block
-
-# Chiffrement d'un bloc
-def serpent_encrypt_block(block, subkeys):
-    for round_num in range(ROUNDS):
-        # Add Round Key: XOR avec la sous-clé de la ronde
-        block = [block[i] ^ subkeys[round_num][i] for i in range(4)]
-        
-        # Appliquer la S-Box selon le numéro de la ronde
-        # Choisir la bonne S-Box pour chaque ensemble de 8 rondes
-        sbox_index = round_num // 8  # Utiliser 0 pour les premières 8 rondes, 1 pour les 8 suivantes, etc.
-        block = apply_sbox(block, SBOXES[sbox_index])
-        
-        # Appliquer la transformation linéaire
-        block = linear_transformation(block)
-        
-    # Dernier XOR avec la sous-clé de la dernière ronde
-    block = [block[i] ^ subkeys[ROUNDS][i] for i in range(4)]
-    return block
-
-# Fonction pour inverser l'ordre des bits d'un octet
-def reverse_bits(byte):
-    return int(format(byte, '08b')[::-1], 2)
-
-# Découper R (64 bits) en blocs de 8 bits et inverser l'ordre des bits
-def apply_inverse_function(R):
-    R_inverted = []
-    for byte in R:
-        reversed_byte = reverse_bits(byte)  # Inverser les bits
-        R_inverted.append(reversed_byte)
-    return R_inverted
-
-def inverse_function(x):
-    return (pow(x + 1, -1, 257) - 1) % 257
-def apply_inverse_function(R):
-    R_inverted = []
-    for byte in R:
-        reversed_byte = reverse_bits(byte)  # Inverser les bits
-        inverted_value = inverse_function(reversed_byte)  # Appliquer f(x)
-        R_inverted.append(inverted_value)
-    return R_inverted
-# Exemple de permutation (peut être personnalisée)
-P = [3, 7, 0, 5, 2, 4, 1, 6]  # Permutation des indices
-
-def apply_permutation(Z):
-    Y = [Z[p] for p in P]
-    return Y
-def apply_permutation(Z):
-    Y = [Z[p] for p in P]  # Appliquer la permutation
-    return Y
-
-# Générer un nombre pseudo-aléatoire sécurisé de 8 bits
-def generate_random_number():
-    return os.urandom(1)  # Retourne un octet aléatoire
-# XOR avec une clé dérivée
-def apply_xor_with_key(Y, iteration_key):
-    key = hash.sponge_hash(iteration_key)  # Dériver la clé avec sponge_hash
-    return [y ^ key[i % len(key)] for i, y in enumerate(Y)]
-
-def feistel_round(L, R, iteration_key):
-    # Appliquer la fonction inverse et la permutation sur R
-    R_inverted = apply_inverse_function(R)
-    Z = apply_permutation(R_inverted)
-
-    # Générer un nombre pseudo-aléatoire et XOR avec la clé dérivée
-    Y = generate_random_number()
-    R1 = apply_xor_with_key(Z, iteration_key)  # Appliquer XOR
-
-    # Calculer L1 et R1 selon les règles de la Feistel
-    L1 = R
-    R1 = [l ^ r for l, r in zip(L, R1)]  # L1 = R, R1 = L XOR F(Kn, R)
+    """Génère les sous-clés pour le chiffrement"""
+    key_expanded = key + [0] * (16 - len(key))  # Assure une longueur de 16 octets
+    subkeys = []
     
-    return L1, R1
-# Fonction pour réaliser la rotation circulaire de 11 bits à gauche
-def circular_left_shift(value, shift_bits=11):
-    return ((value << shift_bits) & 0xFFFFFFFF) | (value >> (32 - shift_bits))
-
-# Fonction pour générer les sous-clés en suivant le processus décrit
-def key_expansion(key):
-    # Étendre la clé à 256 bits si nécessaire
-    if len(key) == 16:  # Clé de 128 bits
-        key += b'\x00' * 16  # Compléter avec des zéros
-    elif len(key) == 24:  # Clé de 192 bits
-        key += b'\x00' * 8  # Compléter avec des zéros
-
-    # Diviser la clé en 8 blocs de 32 bits (chaque bloc est un entier de 32 bits)
-    blocks = [int.from_bytes(key[i:i+4], byteorder='big') for i in range(0, len(key), 4)]
+    for round in range(ROUNDS):
+        round_key = []
+        for i in range(4):
+            # Génère une valeur de 32 bits pour chaque sous-clé
+            value = (key_expanded[i*4] << 24) | (key_expanded[i*4 + 1] << 16) | \
+                   (key_expanded[i*4 + 2] << 8) | key_expanded[i*4 + 3]
+            value = left_rotate(value ^ PHI ^ round, 11)
+            round_key.append(value)
+        subkeys.append(round_key)
     
-    # Initialiser les 132 sous-clés
-    subkeys = blocks[:8]
+    return subkeys
+
+def feistel_round(L, R, round_key, encrypt=True):
+    """Implémente une ronde Feistel modifiée"""
+    # Fonction F modifiée
+    def F(R, key):
+        # Extension de R (32 bits -> 48 bits)
+        R_ext = R & 0xFFFFFFFF
+        # XOR avec la clé
+        mixed = R_ext ^ key
+        # Compression (48 bits -> 32 bits)
+        result = left_rotate(mixed, 11) & 0xFFFFFFFF
+        return result
+
+    if encrypt:
+        # Round de chiffrement
+        key_value = sum(round_key) & 0xFFFFFFFF
+        new_R = L ^ F(R, key_value)
+        new_L = R
+    else:
+        # Round de déchiffrement
+        key_value = sum(round_key) & 0xFFFFFFFF
+        new_L = R ^ F(L, key_value)
+        new_R = L
     
-    # Générer les sous-clés restantes (132 sous-clés)
-    for i in range(8, 132):
-        w = subkeys[i-8] ^ subkeys[i-5] ^ subkeys[i-3] ^ subkeys[i-1] ^ PHI ^ i
-        w = circular_left_shift(w)
-        subkeys.append(w)
+    return new_L, new_R
+
+def process_block(block, subkeys, encrypt=True):
+    """Traite un bloc unique avec le réseau de Feistel"""
+    # Séparation en parties gauche et droite
+    L = (block >> 64) & ((1 << 64) - 1)
+    R = block & ((1 << 64) - 1)
     
-    # Générer les 33 clés de tour (chaque clé de tour est constituée de 4 sous-clés)
-    round_keys = [subkeys[i:i+4] for i in range(0, len(subkeys), 4)]
-
-    return round_keys  # Retourner les 33 clés de tour
-
-# Exemple d'utilisation avec une clé de 128 bits (16 octets)
-key_128 = os.urandom(16)  # Clé aléatoire de 128 bits
-round_keys = key_expansion(key_128)
-
-# Afficher les clés de tour générées
-for i, round_key in enumerate(round_keys):
-    print(f"Clé de tour {i}: " + " ".join(f"{key:08x}" for key in round_key))
-# Déchiffrement d'un bloc
-def serpent_decrypt_block(block, subkeys):
-    block = [block[i] ^ subkeys[ROUNDS][i] for i in range(4)]
-    for round_num in range(ROUNDS - 1, -1, -1):
-        block = linear_transformation_inverse(block)
-        block = apply_sbox(block, SBOXES[round_num % len(SBOXES)][::-1])
-        block = [block[i] ^ subkeys[round_num][i] for i in range(4)]
-    return block
-
-
-
-
-
-
-
-
-def serpent_encrypt_block(block, subkeys):
-    for round_num in range(ROUNDS):
-        block = [block[i] ^ subkeys[round_num][i] for i in range(4)]
-    block = [block[i] ^ subkeys[ROUNDS][i] for i in range(4)]
-    return block
-
-def serpent_decrypt_block(block, subkeys):
-    block = [block[i] ^ subkeys[ROUNDS][i] for i in range(4)]
-    for round_num in range(ROUNDS - 1, -1, -1):
-        block = [block[i] ^ subkeys[round_num][i] for i in range(4)]
-    return block
+    # Sélection des clés dans le bon ordre
+    if encrypt:
+        keys = subkeys[:4]  # Utilise les 4 premières sous-clés pour le chiffrement
+    else:
+        keys = list(reversed(subkeys[:4]))  # Inverse l'ordre pour le déchiffrement
+    
+    # Application des rounds
+    for round_key in keys:
+        L, R = feistel_round(L, R, round_key, encrypt)
+    
+    # Combine les résultats
+    return (L << 64) | R
 
 def process_file(input_file, output_file, key, mode):
+    """Traite un fichier en mode chiffrement ou déchiffrement"""
     try:
         with open(input_file, 'rb') as f:
             data = f.read()
     except FileNotFoundError:
         print(f"Erreur : Le fichier '{input_file}' n'existe pas.")
-        return
+        return False
 
     if mode == "encrypt":
         data = add_padding(data)
     elif mode == "decrypt" and len(data) % BLOCK_SIZE != 0:
-        print(f"Erreur : La taille du fichier '{input_file}' est incorrecte pour le déchiffrement.")
-        return
+        print(f"Erreur : La taille du fichier est incorrecte pour le déchiffrement.")
+        return False
 
+    # Génération des sous-clés
     key_bytes = [ord(c) for c in key]
     subkeys = generate_subkeys(key_bytes)
+    
+    # Traitement par blocs
     blocks = [data[i:i + BLOCK_SIZE] for i in range(0, len(data), BLOCK_SIZE)]
     processed_blocks = []
 
     for block in blocks:
-        block = list(struct.unpack('<4I', block))
-        processed_block = serpent_encrypt_block(block, subkeys) if mode == "encrypt" else serpent_decrypt_block(block, subkeys)
-        processed_blocks.append(struct.pack('<4I', *processed_block))
+        # Conversion du bloc en entier
+        block_int = int.from_bytes(block, byteorder='big')
+        print(f"Bloc original : {block_int}")
+        
+        # Traitement du bloc
+        result_block = process_block(block_int, subkeys, mode == "encrypt")
+        print(f"Bloc traité : {result_block}")
+        
+        # Conversion en bytes
+        processed_blocks.append(result_block.to_bytes(BLOCK_SIZE, byteorder='big'))
 
+    # Assemblage du résultat
     result = b''.join(processed_blocks)
 
     if mode == "decrypt":
@@ -228,29 +140,28 @@ def process_file(input_file, output_file, key, mode):
             result = remove_padding(result)
         except ValueError as e:
             print(f"Erreur de déchiffrement : {e}")
-            with open(output_file, 'wb') as f:
-                f.write(b"")
-            return
+            return False
 
     with open(output_file, 'wb') as f:
         f.write(result)
     print(f"Fichier '{output_file}' créé avec succès.")
+    return True
 
 def main():
-    key = "securekey1234567"  # Clé simple
+    key = "securekey1234567"
     input_file = "input.txt"
     encrypted_file = "encrypted.bin"
     decrypted_file = "decrypted.txt"
 
+    # Création du fichier d'entrée s'il n'existe pas
     if not os.path.exists(input_file):
-        with open(input_file, 'w') as f:
+        with open(input_file, 'w', encoding='utf-8') as f:
             f.write("Ceci est un test pour le chiffrement Cobra.")
 
     print("\n=== Chiffrement du fichier ===")
-    process_file(input_file, encrypted_file, key, "encrypt")
-
-    print("\n=== Déchiffrement du fichier ===")
-    process_file(encrypted_file, decrypted_file, key, "decrypt")
+    if process_file(input_file, encrypted_file, key, "encrypt"):
+        print("\n=== Déchiffrement du fichier ===")
+        process_file(encrypted_file, decrypted_file, key, "decrypt")
 
 if __name__ == "__main__":
     main()
