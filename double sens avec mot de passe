@@ -1,32 +1,245 @@
 import os
 import random
 import getpass
+import json
+from datetime import datetime, timedelta
 
-# Fichier pour stocker les utilisateurs
+# Configuration des chemins
 USER_DB_FILE = "users.txt"
+CERT_DIRECTORY = "certificates"
+CA_DIRECTORY = "ca"
+SERVER_CERT_DIRECTORY = "server_certificates"
 
-# Fonction de hachage simple
+class CertificateAuthority:
+    def __init__(self, p, g, q):
+        self.p = p
+        self.g = g
+        self.q = q
+        self.private_key = None
+        self.public_key = None
+        self.name = "Root CA"
+        self.ensure_ca_directory()
+        self.load_or_create_ca()
+        print(f"\n=== Initialisation de l'autorité de certification ({self.name}) ===")
+        print(f"Clé publique de la CA: {self.public_key}")
+            
+    def ensure_ca_directory(self):
+        if not os.path.exists(CA_DIRECTORY):
+            os.makedirs(CA_DIRECTORY)
+            print("Création du répertoire CA...")
+            
+    def load_or_create_ca(self):
+        ca_key_path = os.path.join(CA_DIRECTORY, "ca_key.json")
+        
+        if os.path.exists(ca_key_path):
+            print("Chargement des clés existantes de la CA...")
+            with open(ca_key_path, 'r') as f:
+                data = json.load(f)
+                self.private_key = data['private_key']
+                self.public_key = data['public_key']
+        else:
+            print("Génération de nouvelles clés pour la CA...")
+            # Génération de la paire de clés pour la CA
+            self.private_key = random.randint(1, self.q - 1)
+            self.public_key = pow(self.g, self.private_key, self.p)
+            
+            # Sauvegarde des clés
+            with open(ca_key_path, 'w') as f:
+                json.dump({
+                    'private_key': self.private_key,
+                    'public_key': self.public_key
+                }, f, indent=4)
+
+    def sign_certificate(self, entity_public_key, entity_name, is_server=False):
+        """
+        Signe un certificat avec la clé privée de la CA
+        """
+        print(f"\nSignature du certificat pour {entity_name}...")
+        
+        # Génération d'une preuve Schnorr pour la signature
+        k = random.randint(1, self.q - 1)
+        M = pow(self.g, k, self.p)
+        
+        # Le challenge inclut toutes les données importantes du certificat
+        cert_type = "SERVER" if is_server else "CLIENT"
+        message = f"{cert_type}:{entity_name}:{entity_public_key}:{M}"
+        challenge = simple_hash(message) % self.q
+        
+        # Calcul de la signature
+        signature = (k + challenge * self.private_key) % self.q
+        
+        print(f"Certificat signé avec succès pour {entity_name}")
+        return M, challenge, signature
+
+    def verify_certificate(self, cert):
+        """
+        Vérifie un certificat
+        """
+        print(f"\nVérification du certificat de {cert.entity_name}...")
+        
+        if datetime.now() > cert.expiration:
+            print("Certificat expiré!")
+            return False
+            
+        # Recréation du message signé
+        cert_type = "SERVER" if cert.is_server else "CLIENT"
+        message = f"{cert_type}:{cert.entity_name}:{cert.public_key}:{cert.M}"
+        challenge = simple_hash(message) % self.q
+        
+        # Vérification de la signature Schnorr
+        left = pow(self.g, cert.signature, self.p)
+        right = (cert.M * pow(self.public_key, challenge, self.p)) % self.p
+        
+        is_valid = left == right
+        if is_valid:
+            print(f"Certificat de {cert.entity_name} vérifié avec succès")
+        else:
+            print(f"Échec de la vérification du certificat de {cert.entity_name}")
+        return is_valid
+
+class Certificate:
+    def __init__(self, entity_name, public_key, private_key, M, challenge, signature, 
+                 ca_public_key, expiration, is_server=False):
+        self.entity_name = entity_name
+        self.public_key = public_key
+        self.private_key = private_key
+        self.M = M
+        self.challenge = challenge
+        self.signature = signature
+        self.ca_public_key = ca_public_key
+        self.expiration = expiration
+        self.is_server = is_server
+        
+    def to_dict(self):
+        return {
+            "entity_name": self.entity_name,
+            "public_key": self.public_key,
+            "private_key": self.private_key,
+            "M": self.M,
+            "challenge": self.challenge,
+            "signature": self.signature,
+            "ca_public_key": self.ca_public_key,
+            "expiration": self.expiration.isoformat(),
+            "is_server": self.is_server
+        }
+        
+    @classmethod
+    def from_dict(cls, data):
+        data["expiration"] = datetime.fromisoformat(data["expiration"])
+        return cls(**data)
+    
+    def save(self):
+        directory = SERVER_CERT_DIRECTORY if self.is_server else CERT_DIRECTORY
+        cert_path = os.path.join(directory, f"{self.entity_name}_cert.json")
+        with open(cert_path, 'w') as f:
+            json.dump(self.to_dict(), f, indent=4)
+    
+    @classmethod
+    def load(cls, entity_name, is_server=False):
+        directory = SERVER_CERT_DIRECTORY if is_server else CERT_DIRECTORY
+        cert_path = os.path.join(directory, f"{entity_name}_cert.json")
+        with open(cert_path, 'r') as f:
+            return cls.from_dict(json.load(f))
+
 def simple_hash(message):
     hashed = 0
     for char in message:
         hashed = (hashed * 31 + ord(char)) % 65537
     return hashed
 
-# Fonction pour dériver une clé privée à partir d'un mot de passe
-def derive_private_key(password, p):
-    hashed_password = simple_hash(password)
-    return hashed_password % (p - 1)
+def generate_keys(p, g, q, password=None):
+    """
+    Génère une paire de clés
+    """
+    if password:
+        # Pour un utilisateur, dérive la clé privée du mot de passe
+        private_key = (simple_hash(password) % (q - 1)) + 1
+    else:
+        # Pour le serveur, génère une clé aléatoire
+        private_key = random.randint(1, q - 1)
+        
+    public_key = pow(g, private_key, p)
+    return private_key, public_key
 
-# Vérifie et crée un fichier vide si nécessaire
-def ensure_user_db_exists():
+def generate_certificate(ca, entity_name, p, g, q, password=None, is_server=False):
+    """
+    Génère un certificat signé par la CA
+    """
+    # Génération des clés
+    private_key, public_key = generate_keys(p, g, q, password)
+    
+    # Signature du certificat par la CA
+    M, challenge, signature = ca.sign_certificate(public_key, entity_name, is_server)
+    
+    # Création du certificat
+    expiration = datetime.now() + timedelta(days=1)  # 1 jour pour le serveur, 365 pour client
+    cert = Certificate(
+        entity_name=entity_name,
+        public_key=public_key,
+        private_key=private_key,
+        M=M,
+        challenge=challenge,
+        signature=signature,
+        ca_public_key=ca.public_key,
+        expiration=expiration,
+        is_server=is_server
+    )
+    
+    # Sauvegarde du certificat
+    cert.save()
+    return cert
+
+def authenticate_session(username, password, p, g, q):
+    """
+    Réalise l'authentification mutuelle avec certificats
+    """
+    try:
+        # Initialisation de la CA
+        ca = CertificateAuthority(p, g, q)
+        
+        print("\n=== Phase 1: Génération/Chargement des certificats ===")
+        
+        # Génération du certificat client
+        try:
+            client_cert = Certificate.load(username)
+            print(f"Certificat client existant chargé pour {username}")
+        except:
+            client_cert = generate_certificate(ca, username, p, g, q, password)
+            print(f"Nouveau certificat client généré pour {username}")
+        
+        # Génération d'un nouveau certificat serveur pour cette session
+        server_session_id = f"server_{username}_{datetime.now().strftime('%Y%m%d%H%M%S')}"
+        server_cert = generate_certificate(ca, server_session_id, p, g, q, is_server=True)
+        print(f"Nouveau certificat serveur généré pour la session: {server_session_id}")
+        
+        print("\n=== Phase 2: Vérification des certificats ===")
+        
+        # Vérification des deux certificats par la CA
+        if not ca.verify_certificate(client_cert):
+            print("Échec de la vérification du certificat client!")
+            return False
+            
+        if not ca.verify_certificate(server_cert):
+            print("Échec de la vérification du certificat serveur!")
+            return False
+        
+        print("\nAuthentification mutuelle réussie!")
+        return True
+        
+    except Exception as e:
+        print(f"Erreur lors de l'authentification : {str(e)}")
+        return False
+
+def ensure_directories():
+    for directory in [CERT_DIRECTORY, CA_DIRECTORY, SERVER_CERT_DIRECTORY]:
+        if not os.path.exists(directory):
+            os.makedirs(directory)
     if not os.path.exists(USER_DB_FILE):
-        print(f"Le fichier {USER_DB_FILE} n'existe pas. Création d'un fichier vide...")
         with open(USER_DB_FILE, "w") as f:
             pass
 
-# Fonction pour lire les utilisateurs depuis le fichier
 def read_users():
-    ensure_user_db_exists()
+    ensure_directories()
     users = {}
     try:
         with open(USER_DB_FILE, "r") as f:
@@ -39,49 +252,22 @@ def read_users():
         print(f"Erreur : Le fichier {USER_DB_FILE} est introuvable.")
     return users
 
-# Fonction pour ajouter un utilisateur dans le fichier
 def add_user(username, password):
     users = read_users()
     if username in users:
         print(f"Erreur : L'utilisateur {username} existe déjà.")
-        return
+        return False
     with open(USER_DB_FILE, "a") as f:
         f.write(f"{username}|{password}\n")
     print(f"Utilisateur {username} ajouté avec succès.")
+    return True
 
-# Fonction pour générer un certificat en utilisant Schnorr
-def generate_schnorr_certificate(private_key, message, p, g):
-    while True:
-        k = random.randint(1, p - 2)
-        r = pow(g, k, p)
-        hashed_message = simple_hash(message)
-        c = (hashed_message + r) % (p - 1)
-        s = (k - (c * private_key) % (p - 1)) % (p - 1)
-        if s < 0:
-            s += (p - 1)
-        g_s = pow(g, s, p)
-        y_c_r = (pow(pow(g, private_key, p), c, p) * r) % p
-        if g_s == y_c_r:
-            break
-    return {"message": message, "r": r, "s": s, "c": c}
+def manage_user_account():
+    # Paramètres cryptographiques pour Schnorr
+    p = 23  # Nombre premier
+    q = 11  # Ordre du sous-groupe (q divise p-1)
+    g = 2   # Générateur du sous-groupe d'ordre q
 
-# Fonction pour vérifier un certificat Schnorr
-def verify_schnorr_certificate(public_key, certificate, p, g):
-    r = certificate["r"]
-    s = certificate["s"]
-    c = certificate["c"]
-    message = certificate["message"]
-
-    hashed_message = simple_hash(message)
-    recomputed_c = (hashed_message + r) % (p - 1)
-    left = pow(g, s, p)
-    y_c = pow(public_key, recomputed_c, p)
-    right = (y_c * r) % p
-
-    return left == right
-
-# Gestion des comptes et authentification
-def manage_user_account(server_private_key, p, g, message):
     username = input("Entrez votre nom d'utilisateur : ")
     password = getpass.getpass("Entrez votre mot de passe : ")
 
@@ -90,46 +276,22 @@ def manage_user_account(server_private_key, p, g, message):
     if username not in users:
         create_account = input("Utilisateur non trouvé. Voulez-vous créer un compte ? (oui/non) : ").strip().lower()
         if create_account == 'oui':
-            add_user(username, password)
-            print(f"Compte pour {username} créé avec succès. Vous pouvez maintenant vous connecter.")
+            if add_user(username, password):
+                print(f"Compte pour {username} créé avec succès. Vous pouvez maintenant vous connecter.")
             return
         else:
             print("Action annulée.")
             return
 
     if users[username] != password:
-        print("Échec de l'authentification : le mot de passe saisi ne correspond pas.")
+        print("Échec de l'authentification : mot de passe incorrect.")
         return
 
-    client_private_key = derive_private_key(password, p)
-    client_public_key = pow(g, client_private_key, p)
-    server_public_key = pow(g, server_private_key, p)
-
-    client_certificate = generate_schnorr_certificate(client_private_key, message, p, g)
-    if verify_schnorr_certificate(server_public_key, client_certificate, p, g):
-        print("Le client est authentifié avec succès par le serveur.")
+    if authenticate_session(username, password, p, g, q):
+        print("\nSession authentifiée établie avec succès!")
     else:
-        print("Échec de l'authentification du client par le serveur.")
-        return
+        print("\nÉchec de l'établissement de la session authentifiée.")
 
-    server_certificate = generate_schnorr_certificate(server_private_key, message, p, g)
-    if verify_schnorr_certificate(client_public_key, server_certificate, p, g):
-        print("Le serveur est authentifié avec succès par le client.")
-    else:
-        print("Échec de l'authentification du serveur par le client.")
-        return
-
-    print("Authentification double sens réussie.")
-
-# Paramètres pour Schnorr
-p = 23
-g = 5
-server_private_key = 14
-message = "Certificat d'authentification"
-
-# Vérifiez et créez le fichier si nécessaire
-ensure_user_db_exists()
-
-# Gestion des comptes et authentification
-manage_user_account(server_private_key, p, g, message)
-
+if __name__ == "__main__":
+    ensure_directories()
+    manage_user_account()
