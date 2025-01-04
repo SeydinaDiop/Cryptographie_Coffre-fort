@@ -132,3 +132,4 @@ ensure_user_db_exists()
 
 # Gestion des comptes et authentification
 manage_user_account(server_private_key, p, g, message)
+
