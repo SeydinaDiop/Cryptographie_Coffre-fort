@@ -1,0 +1,134 @@
+import os
+import random
+import getpass
+
+# Fichier pour stocker les utilisateurs
+USER_DB_FILE = "users.txt"
+
+# Fonction de hachage simple
+def simple_hash(message):
+    hashed = 0
+    for char in message:
+        hashed = (hashed * 31 + ord(char)) % 65537
+    return hashed
+
+# Fonction pour dériver une clé privée à partir d'un mot de passe
+def derive_private_key(password, p):
+    hashed_password = simple_hash(password)
+    return hashed_password % (p - 1)
+
+# Vérifie et crée un fichier vide si nécessaire
+def ensure_user_db_exists():
+    if not os.path.exists(USER_DB_FILE):
+        print(f"Le fichier {USER_DB_FILE} n'existe pas. Création d'un fichier vide...")
+        with open(USER_DB_FILE, "w") as f:
+            pass
+
+# Fonction pour lire les utilisateurs depuis le fichier
+def read_users():
+    ensure_user_db_exists()
+    users = {}
+    try:
+        with open(USER_DB_FILE, "r") as f:
+            for line in f:
+                values = line.strip().split("|")
+                if len(values) == 2:
+                    username, password = values
+                    users[username] = password
+    except FileNotFoundError:
+        print(f"Erreur : Le fichier {USER_DB_FILE} est introuvable.")
+    return users
+
+# Fonction pour ajouter un utilisateur dans le fichier
+def add_user(username, password):
+    users = read_users()
+    if username in users:
+        print(f"Erreur : L'utilisateur {username} existe déjà.")
+        return
+    with open(USER_DB_FILE, "a") as f:
+        f.write(f"{username}|{password}\n")
+    print(f"Utilisateur {username} ajouté avec succès.")
+
+# Fonction pour générer un certificat en utilisant Schnorr
+def generate_schnorr_certificate(private_key, message, p, g):
+    while True:
+        k = random.randint(1, p - 2)
+        r = pow(g, k, p)
+        hashed_message = simple_hash(message)
+        c = (hashed_message + r) % (p - 1)
+        s = (k - (c * private_key) % (p - 1)) % (p - 1)
+        if s < 0:
+            s += (p - 1)
+        g_s = pow(g, s, p)
+        y_c_r = (pow(pow(g, private_key, p), c, p) * r) % p
+        if g_s == y_c_r:
+            break
+    return {"message": message, "r": r, "s": s, "c": c}
+
+# Fonction pour vérifier un certificat Schnorr
+def verify_schnorr_certificate(public_key, certificate, p, g):
+    r = certificate["r"]
+    s = certificate["s"]
+    c = certificate["c"]
+    message = certificate["message"]
+
+    hashed_message = simple_hash(message)
+    recomputed_c = (hashed_message + r) % (p - 1)
+    left = pow(g, s, p)
+    y_c = pow(public_key, recomputed_c, p)
+    right = (y_c * r) % p
+
+    return left == right
+
+# Gestion des comptes et authentification
+def manage_user_account(server_private_key, p, g, message):
+    username = input("Entrez votre nom d'utilisateur : ")
+    password = getpass.getpass("Entrez votre mot de passe : ")
+
+    users = read_users()
+
+    if username not in users:
+        create_account = input("Utilisateur non trouvé. Voulez-vous créer un compte ? (oui/non) : ").strip().lower()
+        if create_account == 'oui':
+            add_user(username, password)
+            print(f"Compte pour {username} créé avec succès. Vous pouvez maintenant vous connecter.")
+            return
+        else:
+            print("Action annulée.")
+            return
+
+    if users[username] != password:
+        print("Échec de l'authentification : le mot de passe saisi ne correspond pas.")
+        return
+
+    client_private_key = derive_private_key(password, p)
+    client_public_key = pow(g, client_private_key, p)
+    server_public_key = pow(g, server_private_key, p)
+
+    client_certificate = generate_schnorr_certificate(client_private_key, message, p, g)
+    if verify_schnorr_certificate(server_public_key, client_certificate, p, g):
+        print("Le client est authentifié avec succès par le serveur.")
+    else:
+        print("Échec de l'authentification du client par le serveur.")
+        return
+
+    server_certificate = generate_schnorr_certificate(server_private_key, message, p, g)
+    if verify_schnorr_certificate(client_public_key, server_certificate, p, g):
+        print("Le serveur est authentifié avec succès par le client.")
+    else:
+        print("Échec de l'authentification du serveur par le client.")
+        return
+
+    print("Authentification double sens réussie.")
+
+# Paramètres pour Schnorr
+p = 23
+g = 5
+server_private_key = 14
+message = "Certificat d'authentification"
+
+# Vérifiez et créez le fichier si nécessaire
+ensure_user_db_exists()
+
+# Gestion des comptes et authentification
+manage_user_account(server_private_key, p, g, message)
