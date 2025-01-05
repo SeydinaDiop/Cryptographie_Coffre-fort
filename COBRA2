@@ -1,0 +1,188 @@
+import os
+import struct
+from math import sqrt
+
+# Constantes
+ROUNDS = 32  # Nombre de rounds total
+FEISTEL_ROUNDS = 4  # Nombre de rounds Feistel par itération
+BLOCK_SIZE = 16  # Taille d'un bloc en octets (128 bits)
+PHI = int(0x9E3779B9)  # Constante φ pour le key scheduling
+
+# S-Boxes selon la spécification
+SBOXES = [
+    [3, 8, 15, 1, 10, 6, 5, 11, 14, 13, 4, 2, 7, 0, 9, 12],  # Pour rounds 0-7
+    [15, 12, 2, 7, 9, 0, 5, 10, 1, 14, 3, 8, 11, 6, 4, 13], # Pour rounds 8-15
+    [7, 13, 10, 14, 15, 6, 4, 9, 1, 5, 0, 11, 12, 8, 2, 3], # Pour rounds 16-23
+    [12, 9, 15, 1, 4, 3, 10, 7, 11, 6, 13, 0, 5, 2, 14, 8]  # Pour rounds 24-31
+]
+
+# Permutation P pour la fonction Feistel (exemple de permutation)
+P = [3, 7, 0, 5, 2, 4, 1, 6]
+
+def left_rotate(value, shift, bit_width=32):
+    """Rotation circulaire à gauche."""
+    return ((value << shift) | (value >> (bit_width - shift))) & (2**bit_width - 1)
+
+def add_padding(data):
+    """Ajoute le padding PKCS7."""
+    padding_len = BLOCK_SIZE - (len(data) % BLOCK_SIZE)
+    return data + bytes([padding_len]) * padding_len
+
+def remove_padding(data):
+    """Retire le padding PKCS7."""
+    if len(data) == 0:
+        raise ValueError("Données vides, impossible de retirer le padding.")
+    padding_len = data[-1]
+    if padding_len > BLOCK_SIZE or padding_len == 0:
+        raise ValueError("Padding invalide détecté.")
+    return data[:-padding_len]
+
+def inverse_mod_257(x):
+    """Calcule (x+1)^(-1) mod 257 - 1 pour la fonction Feistel."""
+    if x == 255:  # Cas spécial
+        return 0
+    return pow(x + 1, -1, 257) - 1
+
+def apply_sbox(block, round_num):
+    """Applique la S-Box appropriée selon le numéro de round."""
+    sbox_index = round_num // 8  # Sélectionne la S-Box selon le round
+    sbox = SBOXES[sbox_index]
+    result = 0
+    # Applique la S-Box sur chaque nibble (4 bits)
+    for i in range(32):  # Pour un bloc de 128 bits
+        nibble = (block >> (i * 4)) & 0xF
+        substituted = sbox[nibble]
+        result |= substituted << (i * 4)
+    return result
+
+def linear_transformation(A, B, C, D):
+    """Effectue la transformation linéaire selon le schéma."""
+    A_new = B ^ left_rotate(A, 13)
+    B_new = C ^ left_rotate(B, 3)
+    C_new = D ^ left_rotate(C, 7)
+    D_new = A ^ left_rotate(D, 22)
+    return A_new, B_new, C_new, D_new
+
+def feistel_function(R, key):
+    """Implémente la fonction F de Feistel selon les spécifications."""
+    # 1. Découpage et inversion des bits
+    bytes_blocks = [(R >> (i * 8)) & 0xFF for i in range(8)]
+    inverted_blocks = [int(format(b, '08b')[::-1], 2) for b in bytes_blocks]
+    
+    # 2. Application de la fonction inverse mod 257
+    Z = [inverse_mod_257(b) for b in inverted_blocks]
+    
+    # 3. Permutation selon P
+    Y = [Z[p] for p in P]
+    
+    # 4. Génération pseudo-aléatoire et XOR avec clé dérivée
+    key_derived = [(key >> (i * 8)) & 0xFF for i in range(8)]
+    result_blocks = [(y + key_d) % 256 for y, key_d in zip(Y, key_derived)]
+    
+    # Reconstruction du résultat
+    result = 0
+    for i, block in enumerate(result_blocks):
+        result |= block << (i * 8)
+    return result
+
+def generate_round_keys(master_key):
+    """Génère les clés de round selon la spécification Serpent."""
+    # 1. Extension de la clé à 256 bits
+    key_words = []
+    for i in range(0, len(master_key), 4):
+        word = 0
+        for j in range(4):
+            if i + j < len(master_key):
+                word |= master_key[i + j] << (24 - j * 8)
+        key_words.append(word)
+    
+    while len(key_words) < 8:
+        key_words.append(0)
+    
+    # 2. Génération des sous-clés
+    w = key_words[:]
+    for i in range(8, 132):
+        temp = w[i-8] ^ w[i-5] ^ w[i-3] ^ w[i-1] ^ PHI ^ i
+        w.append(left_rotate(temp, 11))
+    
+    # 3. Organisation en clés de 128 bits
+    round_keys = []
+    for i in range(ROUNDS + 1):
+        round_key = (w[4*i] << 96) | (w[4*i + 1] << 64) | (w[4*i + 2] << 32) | w[4*i + 3]
+        round_keys.append(round_key)
+    
+    return round_keys
+
+def process_file(input_file, output_file, key, mode):
+    """Traite un fichier avec COBRA."""
+    try:
+        with open(input_file, 'rb') as f:
+            data = f.read()
+    except FileNotFoundError:
+        print(f"Erreur : Le fichier '{input_file}' n'existe pas.")
+        return False
+
+    if mode == "encrypt":
+        data = add_padding(data)
+
+    # Génération des clés de round
+    key_bytes = [ord(c) for c in key]
+    round_keys = generate_round_keys(key_bytes)
+    
+    # Traitement par blocs
+    blocks = [data[i:i + BLOCK_SIZE] for i in range(0, len(data), BLOCK_SIZE)]
+    processed_blocks = []
+    
+    # IV pour le mode CBC
+    if mode == "encrypt":
+        iv = os.urandom(BLOCK_SIZE)
+        processed_blocks.append(iv)
+        previous_block = int.from_bytes(iv, byteorder='big')
+    else:
+        iv = blocks.pop(0)
+        previous_block = int.from_bytes(iv, byteorder='big')
+    
+    for block in blocks:
+        block_int = int.from_bytes(block, byteorder='big')
+        
+        if mode == "encrypt":
+            block_int ^= previous_block
+            for round_num in range(ROUNDS):
+                block_int ^= round_keys[round_num]
+            previous_block = block_int
+        else:
+            current_block = block_int
+            for round_num in range(ROUNDS - 1, -1, -1):
+                block_int ^= round_keys[round_num]
+            block_int ^= previous_block
+            previous_block = current_block
+            
+        processed_blocks.append(block_int.to_bytes(BLOCK_SIZE, byteorder='big'))
+    
+    result = b''.join(processed_blocks)
+    
+    if mode == "decrypt":
+        result = remove_padding(result)
+
+    with open(output_file, 'wb') as f:
+        f.write(result)
+    print(f"Fichier '{output_file}' créé avec succès.")
+    return True
+
+def main():
+    key = "securekey1234567"
+    input_file = "input.txt"
+    encrypted_file = "encrypted.bin"
+    decrypted_file = "decrypted.txt"
+
+    if not os.path.exists(input_file):
+        with open(input_file, 'wb') as f:
+            f.write(b"Ceci est un test pour le chiffrement COBRA.")
+
+    print("\n=== Chiffrement ===")
+    if process_file(input_file, encrypted_file, key, "encrypt"):
+        print("\n=== Déchiffrement ===")
+        process_file(encrypted_file, decrypted_file, key, "decrypt")
+
+if __name__ == "__main__":
+    main()
