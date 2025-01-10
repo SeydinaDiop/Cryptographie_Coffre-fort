@@ -1,0 +1,896 @@
+import os
+import random
+import chiffrer_rsa 
+import datetime
+import diffie
+import hash
+import getpass
+import cobra
+import double_sens
+from hash import sponge_hash  # Importer ta fonction de hachage depuis hash.py
+import os
+import json
+
+
+
+class VaultIntegrityManager:
+    def __init__(self, user):
+        """
+        Initialise le gestionnaire d'intégrité du coffre-fort
+        :param user: Nom de l'utilisateur
+        """
+        self.user = user
+        self.vault_path = os.path.join("vault", f"{user}_files")
+        self.hmac_store_path = os.path.join("vault", f"{user}_hmac")
+        self.integrity_log_path = os.path.join("vault", f"{user}_integrity.log")
+        
+        # Création des dossiers nécessaires
+        os.makedirs(self.vault_path, exist_ok=True)
+        os.makedirs(self.hmac_store_path, exist_ok=True)
+
+    def _generate_hmac(self, data, key):
+        """
+        Génère un HMAC pour les données
+        :param data: Données à authentifier (bytes)
+        :param key: Clé secrète
+        :return: HMAC calculé
+        """
+        if isinstance(data, bytes):
+            data = data.hex()
+        if isinstance(key, bytes):
+            key = key.hex()
+            
+        # Premier hash avec la clé
+        inner_hash = sponge_hash(key + data, 32, 64, 10)
+        # Deuxième hash pour plus de sécurité
+        final_hash = sponge_hash(key + inner_hash, 32, 64, 10)
+        return final_hash
+
+    def calculate_file_hmac(self, file_path, key):
+        """
+        Calcule le HMAC d'un fichier
+        :param file_path: Chemin du fichier
+        :param key: Clé secrète
+        :return: HMAC du fichier
+        """
+        try:
+            with open(file_path, 'rb') as f:
+                content = f.read()
+            return self._generate_hmac(content, key)
+        except Exception as e:
+            self.log_integrity_event(f"Erreur lors du calcul HMAC pour {file_path}: {str(e)}")
+            return None
+
+    def store_file_hmac(self, file_name, hmac):
+        """
+        Stocke le HMAC d'un fichier
+        :param file_name: Nom du fichier
+        :param hmac: HMAC à stocker
+        """
+        hmac_store_file = os.path.join(self.hmac_store_path, "hmac_store.json")
+        try:
+            # Charger les HMAC existants
+            if os.path.exists(hmac_store_file):
+                with open(hmac_store_file, 'r') as f:
+                    hmac_store = json.load(f)
+            else:
+                hmac_store = {}
+            
+            # Ajouter ou mettre à jour le HMAC
+            hmac_store[file_name] = {
+                "hmac": hmac,
+                "timestamp": datetime.now().isoformat()
+            }
+            
+            # Sauvegarder le store
+            with open(hmac_store_file, 'w') as f:
+                json.dump(hmac_store, f, indent=4)
+                
+        except Exception as e:
+            self.log_integrity_event(f"Erreur lors du stockage du HMAC: {str(e)}")
+
+    def verify_file_integrity(self, file_name, key):
+        """
+        Vérifie l'intégrité d'un fichier
+        :param file_name: Nom du fichier à vérifier
+        :param key: Clé secrète
+        :return: (bool, str) - (Intégrité vérifiée, Message)
+        """
+        file_path = os.path.join(self.vault_path, file_name)
+        hmac_store_file = os.path.join(self.hmac_store_path, "hmac_store.json")
+        
+        try:
+            # Vérifier si le fichier existe
+            if not os.path.exists(file_path):
+                return False, f"Le fichier {file_name} n'existe pas"
+                
+            # Charger le HMAC stocké
+            if not os.path.exists(hmac_store_file):
+                return False, "Aucun HMAC stocké trouvé"
+                
+            with open(hmac_store_file, 'r') as f:
+                hmac_store = json.load(f)
+                
+            if file_name not in hmac_store:
+                return False, f"Pas de HMAC stocké pour {file_name}"
+                
+            stored_hmac = hmac_store[file_name]["hmac"]
+            current_hmac = self.calculate_file_hmac(file_path, key)
+            
+            if current_hmac == stored_hmac:
+                self.log_integrity_event(f"Intégrité vérifiée pour {file_name}")
+                return True, "Intégrité vérifiée"
+            else:
+                self.log_integrity_event(f"Échec de la vérification d'intégrité pour {file_name}")
+                return False, "Le fichier a été modifié"
+                
+        except Exception as e:
+            error_msg = f"Erreur lors de la vérification: {str(e)}"
+            self.log_integrity_event(error_msg)
+            return False, error_msg
+
+    def verify_all_files(self, key):
+        """
+        Vérifie l'intégrité de tous les fichiers du coffre
+        :param key: Clé secrète
+        :return: Dictionary avec les résultats de vérification
+        """
+        results = {
+            "verified": [],
+            "failed": [],
+            "errors": []
+        }
+        
+        try:
+            # Liste tous les fichiers du coffre
+            files = os.listdir(self.vault_path)
+            
+            if not files:
+                return {"message": "Aucun fichier dans le coffre"}
+                
+            print(f"\nVérification de l'intégrité de {len(files)} fichiers...")
+            
+            for file_name in files:
+                is_valid, message = self.verify_file_integrity(file_name, key)
+                if is_valid:
+                    results["verified"].append(file_name)
+                else:
+                    if "existe pas" in message or "Erreur" in message:
+                        results["errors"].append((file_name, message))
+                    else:
+                        results["failed"].append((file_name, message))
+                        
+            # Générer un rapport
+            self.generate_integrity_report(results)
+            return results
+            
+        except Exception as e:
+            error_msg = f"Erreur lors de la vérification globale: {str(e)}"
+            self.log_integrity_event(error_msg)
+            return {"error": error_msg}
+
+    def log_integrity_event(self, message):
+        """
+        Enregistre un événement dans le journal d'intégrité
+        :param message: Message à enregistrer
+        """
+        timestamp = datetime.now().isoformat()
+        log_entry = f"{timestamp} - {message}\n"
+        
+        try:
+            with open(self.integrity_log_path, 'a') as f:
+                f.write(log_entry)
+        except Exception as e:
+            print(f"Erreur lors de l'écriture dans le journal: {str(e)}")
+
+    def generate_integrity_report(self, results):
+        """
+        Génère un rapport détaillé de la vérification d'intégrité
+        :param results: Résultats de la vérification
+        """
+        report_path = os.path.join(self.vault_path, "integrity_report.txt")
+        
+        try:
+            with open(report_path, 'w') as f:
+                f.write("=== Rapport de vérification d'intégrité ===\n")
+                f.write(f"Date: {datetime.now().isoformat()}\n")
+                f.write(f"Utilisateur: {self.user}\n\n")
+                
+                f.write("Fichiers vérifiés avec succès:\n")
+                for file in results["verified"]:
+                    f.write(f"✓ {file}\n")
+                    
+                if results["failed"]:
+                    f.write("\nFichiers modifiés:\n")
+                    for file, msg in results["failed"]:
+                        f.write(f"✗ {file} - {msg}\n")
+                        
+                if results["errors"]:
+                    f.write("\nErreurs:\n")
+                    for file, error in results["errors"]:
+                        f.write(f"! {file} - {error}\n")
+                        
+                f.write(f"\nTotal: {len(results['verified'])} OK, ")
+                f.write(f"{len(results['failed'])} modifiés, ")
+                f.write(f"{len(results['errors'])} erreurs\n")
+                
+        except Exception as e:
+            self.log_integrity_event(f"Erreur lors de la génération du rapport: {str(e)}")
+
+def integrated_integrity_check(current_user):
+    """
+    Fonction intégrée pour le menu principal
+    """
+    print("\nVérification de l'intégrité du coffre-fort")
+    
+    # Récupération de la clé
+    try:
+        user_path = os.path.join("users", current_user)
+        with open(os.path.join(user_path, "shared_key.txt"), 'r') as f:
+            key = f.read().strip()
+    except FileNotFoundError:
+        print("[ERREUR] Clé non trouvée. Veuillez d'abord générer une clé.")
+        return
+        
+
+
+def pad_key(key, block_size):
+    """
+    Pad la clé pour atteindre la taille de bloc désirée
+    :param key: Clé à padder
+    :param block_size: Taille de bloc désirée
+    :return: Clé paddée
+    """
+    if len(key) > block_size:
+        # Si la clé est trop longue, on la hashe
+        return sponge_hash(key, 32, 64, 10)
+    elif len(key) < block_size:
+        # Si la clé est trop courte, on la pad avec des zéros
+        return key + '0' * (block_size - len(key))
+    return key
+
+def xor_strings(s1, s2):
+    """
+    Effectue un XOR entre deux chaînes de caractères hexadécimaux
+    :param s1: Première chaîne
+    :param s2: Deuxième chaîne
+    :return: Résultat du XOR en hexadécimal
+    """
+    # Convertir les chaînes hex en entiers pour le XOR
+    n1 = int(s1, 16)
+    n2 = int(s2, 16)
+    # Effectuer le XOR
+    xored = n1 ^ n2
+    # Convertir le résultat en hex et enlever le préfixe '0x'
+    result = hex(xored)[2:]
+    # Assurer que le résultat a la même longueur que les entrées
+    return result.zfill(max(len(s1), len(s2)))
+
+def generate_hmac(key, message, block_size=64):
+    """
+    Génère un HMAC personnalisé utilisant sponge_hash
+    :param key: Clé secrète (chaîne hexadécimale)
+    :param message: Message à authentifier (chaîne hexadécimale)
+    :param block_size: Taille du bloc pour le padding
+    :return: HMAC calculé (chaîne hexadécimale)
+    """
+    # Constantes pour les padding (en hex)
+    ipad = 'a5' * (block_size // 2)  # 0x36 en binaire répété
+    opad = '5a' * (block_size // 2)  # 0x5C en binaire répété
+    
+    # Padding de la clé
+    padded_key = pad_key(key, block_size)
+    
+    # Première étape: clé XOR ipad
+    inner_key_pad = xor_strings(padded_key, ipad)
+    
+    # Deuxième étape: hash(key XOR ipad || message)
+    inner_hash = sponge_hash(inner_key_pad + message, 32, 64, 10)
+    
+    # Troisième étape: clé XOR opad
+    outer_key_pad = xor_strings(padded_key, opad)
+    
+    # Quatrième étape: hash(key XOR opad || inner_hash)
+    hmac = sponge_hash(outer_key_pad + inner_hash, 32, 64, 10)
+    
+    return hmac
+
+def generate_hmac_from_file(file_path, key):
+    """
+    Génère un HMAC à partir du contenu d'un fichier
+    :param file_path: Chemin vers le fichier
+    :param key: Clé secrète (chaîne hexadécimale)
+    :return: HMAC du fichier ou None en cas d'erreur
+    """
+    try:
+        with open(file_path, 'rb') as f:
+            content = f.read()
+        # Convertir le contenu en hexadécimal
+        hex_content = content.hex()
+        return generate_hmac(key, hex_content)
+    except FileNotFoundError:
+        print(f"[ERREUR] Le fichier {file_path} n'a pas été trouvé.")
+        return None
+    except Exception as e:
+        print(f"[ERREUR] Erreur lors de la lecture du fichier: {str(e)}")
+        return None
+
+def verify_hmac(key, message, hmac_to_verify):
+    """
+    Vérifie un HMAC
+    :param key: Clé secrète (chaîne hexadécimale)
+    :param message: Message original (chaîne hexadécimale)
+    :param hmac_to_verify: HMAC à vérifier
+    :return: True si l'HMAC est valide, False sinon
+    """
+    calculated_hmac = generate_hmac(key, message)
+    # Comparaison constante en temps
+    if len(calculated_hmac) != len(hmac_to_verify):
+        return False
+    
+    result = 0
+    for x, y in zip(calculated_hmac, hmac_to_verify):
+        result |= ord(x) ^ ord(y)
+    return result == 0
+
+def generate_random_key(length=32):
+    """
+    Génère une clé aléatoire en format hexadécimal
+    :param length: Longueur de la clé en bytes
+    :return: Clé hexadécimale
+    """
+    # Génère des bytes aléatoires et les convertit en hex
+    random_bytes = os.urandom(length)
+    return random_bytes.hex()
+
+
+# Fonction pour générer un HMAC à partir du contenu d'un fichier
+def generate_hmac_from_file(file_path, key, rate=32, capacity=64, rounds=10):
+    """
+    Génère un HMAC à partir du contenu d'un fichier.
+    :param file_path: Chemin vers le fichier à lire.
+    :param key: Clé secrète utilisée pour générer l'HMAC.
+    :param rate: Taux d'absorption de sponge_hash.
+    :param capacity: Capacité de sponge_hash.
+    :param rounds: Nombre de tours de permutation pour sponge_hash.
+    :return: HMAC sous forme hexadécimale.
+    """
+    try:
+        with open(file_path, 'rb') as f:
+            file_content = f.read()  # Lire tout le contenu du fichier
+        return generate_hmac(key, file_content.hex(), rate, capacity, rounds)  # Utilise generate_hmac pour calculer le HMAC
+    except FileNotFoundError:
+        print(f"Le fichier {file_path} n'a pas été trouvé.")
+        return None
+    except Exception as e:
+        print(f"Erreur lors de la lecture du fichier: {str(e)}")
+        return None
+
+# Fonction pour vérifier un HMAC
+def verify_hmac(key, message, hmac_to_verify, rate=32, capacity=64, rounds=10):
+    """
+    Vérifie si un HMAC correspond à celui généré à partir du message et de la clé.
+    :param key: La clé secrète
+    :param message: Le message à vérifier
+    :param hmac_to_verify: L'HMAC à vérifier
+    :param rate: Taux d'absorption de sponge_hash
+    :param capacity: Capacité de sponge_hash
+    :param rounds: Nombre de tours de permutation pour sponge_hash
+    :return: True si l'HMAC est valide, False sinon
+    """
+    generated_hmac = generate_hmac(key, message, rate, capacity, rounds)
+    return generated_hmac == hmac_to_verify
+
+
+
+# Fonction pour générer un HMAC
+def generate_hmac(key, message, rate=32, capacity=64, rounds=10):
+    """
+    Génère un HMAC en utilisant la fonction sponge_hash.
+    :param key: Clé secrète utilisée pour l'HMAC.
+    :param message: Message à authentifier.
+    :param rate: Taux d'absorption de sponge_hash.
+    :param capacity: Capacité de sponge_hash.
+    :param rounds: Nombre de tours de permutation pour sponge_hash.
+    :return: HMAC sous forme hexadécimale.
+    """
+    # Mélanger la clé et le message
+    combined_data = key + message
+    return sponge_hash(combined_data, rate, capacity, rounds)
+
+
+# Fonction pour vérifier un HMAC
+def verify_hmac(key, message, hmac_to_verify, rate=32, capacity=64, rounds=10):
+    """
+    Vérifie si un HMAC correspond à un message et une clé donnés.
+    :param key: Clé secrète utilisée pour générer l'HMAC.
+    :param message: Message à vérifier.
+    :param hmac_to_verify: HMAC attendu.
+    :param rate: Taux d'absorption de sponge_hash.
+    :param capacity: Capacité de sponge_hash.
+    :param rounds: Nombre de tours de permutation pour sponge_hash.
+    :return: True si l'HMAC est valide, False sinon.
+    """
+    # Recalculer l'HMAC pour le message et la clé donnés
+    calculated_hmac = generate_hmac(key, message, rate, capacity, rounds)
+    # Comparer les deux HMAC
+    return calculated_hmac == hmac_to_verify
+
+
+def get_session_key_for_cobra(user):
+    """
+    Récupère la clé de session COBRA depuis le fichier shared.key.txt.
+    :param user: L'utilisateur qui effectue l'opération
+    :return: La clé de session sous forme de chaîne
+    """
+    user_path = os.path.join("users", user)  # Répertoire utilisateur
+    shared_key_file = os.path.join(user_path, "shared_key.txt")
+
+    # Vérifier si le fichier existe
+    if not os.path.exists(shared_key_file):
+        raise FileNotFoundError(f"Le fichier 'shared_key.txt' n'a pas été trouvé pour l'utilisateur {user}.")
+
+    # Lire la clé partagée
+    with open(shared_key_file, 'r') as f:
+        session_key = f.read().strip()  # Lire et supprimer les espaces blancs
+
+    print(f"[INFO] Clé de session COBRA récupérée pour {user}.")
+    return session_key
+
+
+def deposit_file_in_vault(file_path, user):
+    """
+    Dépose un fichier chiffré dans le coffre-fort.
+    """
+    print(f"Dépot du fichier {file_path} dans le coffre-fort...")
+    try:
+        key = get_session_key_for_cobra(user)
+    except FileNotFoundError as e:
+        print(f"[ERREUR] {e}")
+        return
+
+    if not os.path.exists(file_path):
+        print(f"[ERREUR] Le fichier {file_path} n'existe pas.")
+        return
+
+    vault_path = os.path.join("vault", f"{user}_files")
+    os.makedirs(vault_path, exist_ok=True)
+    encrypted_file_path = os.path.join(vault_path, os.path.basename(file_path) + ".cobra")
+
+    try:
+        # Appel correct de la fonction Cobra
+        cobra.process_file(file_path, encrypted_file_path, key, "encrypt")
+        print(f"[SUCCÈS] Fichier chiffré et déposé sous {encrypted_file_path}.")
+    except Exception as e:
+        print(f"[ERREUR] Une erreur lors du chiffrement : {e}")
+
+
+def list_files_in_vault(current_user):
+    """Liste les fichiers présents dans le coffre-fort de l'utilisateur."""
+    # Définir le chemin du dossier de l'utilisateur
+    vault_path = os.path.join("vault", f"{current_user}_files")
+    
+    # Vérifier si le dossier existe
+    if not os.path.exists(vault_path):
+        print(f"[ERREUR] Le coffre-fort de l'utilisateur {current_user} n'existe pas.")
+        return []
+
+    # Lister les fichiers dans le dossier
+    files = os.listdir(vault_path)
+
+    # Vérifier s'il y a des fichiers à afficher
+    if not files:
+        print(f"Aucun fichier trouvé dans le coffre-fort de {current_user}.")
+        return []
+
+    # Afficher les fichiers
+    print(f"Fichiers disponibles dans le coffre-fort de {current_user}:")
+    for file in files:
+        print(f"- {file}")
+    
+    return files
+
+def consult_file_from_vault2(file_name, user):
+    """
+    Cette fonction permet de consulter un fichier chiffré depuis le coffre-fort de l'utilisateur.
+    Le contenu du fichier est affiché directement dans l'invite de commande après déchiffrement.
+    """
+    vault_path = os.path.join("vault", f"{user}_files")
+    file_path = os.path.join(vault_path, file_name)
+
+    if not os.path.exists(file_path):
+        print(f"[ERREUR] Le fichier {file_name} n'existe pas dans le coffre-fort.")
+        return
+
+    # Déchiffrer le fichier en utilisant la clé de session
+    try:
+        # Obtenir la clé de session pour l'utilisateur
+        session_key = get_session_key_for_cobra(user)
+        decrypted_file_path = file_path.replace(".cobra", "_decrypted")
+
+        # Déchiffrer le fichier
+        cobra.process_file(file_path, decrypted_file_path, session_key, "decrypt")
+
+        # Lire et afficher le contenu du fichier déchiffré
+        with open(decrypted_file_path, 'r') as f:
+            print("\n=== Contenu du fichier déchiffré ===")
+            print(f.read())
+            print("====================================")
+
+        # Optionnel : supprimer le fichier déchiffré pour des raisons de sécurité
+        os.remove(decrypted_file_path)
+
+    except Exception as e:
+        print(f"[ERREUR] Une erreur est survenue lors du déchiffrement : {e}")
+
+def modify_file_in_vault(file_name, user):
+    """
+    Cette fonction permet de modifier un fichier chiffré dans le coffre-fort de l'utilisateur.
+    Le fichier est déchiffré, modifié, puis rechiffré et sauvegardé.
+    """
+    vault_path = os.path.join("vault", f"{user}_files")
+    file_path = os.path.join(vault_path, file_name)
+
+    if not os.path.exists(file_path):
+        print(f"[ERREUR] Le fichier {file_name} n'existe pas dans le coffre-fort.")
+        return
+
+    try:
+        # Étape 1 : Déchiffrer le fichier
+        session_key = get_session_key_for_cobra(user)
+        decrypted_file_path = file_path.replace(".cobra", "_decrypted")
+        cobra.process_file(file_path, decrypted_file_path, session_key, "decrypt")
+
+        # Étape 2 : Lire le contenu et permettre la modification
+        with open(decrypted_file_path, 'r') as f:
+            original_content = f.read()
+
+        print("\n=== Contenu actuel du fichier déchiffré ===")
+        print(original_content)
+        print("=== Fin du contenu actuel ===\n")
+
+        print("Entrez le nouveau contenu pour le fichier. Laissez vide pour conserver le contenu actuel.")
+        new_content = input("Nouveau contenu : ")
+
+        # Utiliser le contenu existant si aucun nouveau contenu n'est fourni
+        if new_content.strip() == "":
+            new_content = original_content
+
+        # Écrire le nouveau contenu dans le fichier déchiffré
+        with open(decrypted_file_path, 'w') as f:
+            f.write(new_content)
+
+        # Étape 3 : Rechiffrer le fichier
+        cobra.process_file(decrypted_file_path, file_path, session_key, "encrypt")
+
+        # Étape 4 : Nettoyer le fichier temporaire déchiffré
+        os.remove(decrypted_file_path)
+
+        print(f"[SUCCÈS] Le fichier {file_name} a été modifié et rechiffré avec succès.")
+
+    except Exception as e:
+        print(f"[ERREUR] Une erreur est survenue lors de la modification du fichier : {e}")
+
+def delete_file_from_vault(file_name, user):
+    """
+    Cette fonction permet de supprimer un fichier du coffre-fort de l'utilisateur.
+    """
+    vault_path = os.path.join("vault", f"{user}_files")
+    file_path = os.path.join(vault_path, file_name)
+
+    if not os.path.exists(file_path):
+        print(f"[ERREUR] Le fichier {file_name} n'existe pas dans le coffre-fort.")
+        return
+
+    try:
+        # Confirmation de la suppression
+        confirmation = input(f"Êtes-vous sûr de vouloir supprimer {file_name} ? (oui/non) : ").strip().lower()
+        if confirmation != "oui":
+            print("[ANNULÉ] Suppression du fichier annulée.")
+            return
+
+        # Suppression du fichier
+        os.remove(file_path)
+        print(f"[SUCCÈS] Le fichier {file_name} a été supprimé du coffre-fort.")
+
+    except Exception as e:
+        print(f"[ERREUR] Une erreur est survenue lors de la suppression du fichier : {e}")
+
+
+def consult_file_from_vault(file_name, user):
+    """
+    Cette fonction permet de consulter un fichier chiffré depuis le coffre-fort de l'utilisateur.
+    """
+    vault_path = os.path.join("vault", f"{user}_files")
+    file_path = os.path.join(vault_path, file_name)
+
+    if not os.path.exists(file_path):
+        print(f"[ERREUR] Le fichier {file_name} n'existe pas dans le coffre-fort.")
+        return
+
+    # Déchiffrer le fichier en utilisant la clé de session
+    try:
+        session_key = get_session_key_for_cobra(user)
+        decrypted_file_path = file_path.replace(".cobra", "_decrypted")
+        cobra.process_file(file_path, decrypted_file_path, session_key, "decrypt")
+        print(f"[SUCCÈS] Fichier déchiffré et sauvegardé sous {decrypted_file_path}.")
+    except Exception as e:
+        print(f"[ERREUR] Une erreur est survenue lors du déchiffrement : {e}")
+
+
+def log_action(user, action, status, logfile="audit_log.txt"):
+    """
+    Enregistre une action dans un fichier journal.
+    """
+    timestamp = datetime.datetime.now().isoformat()
+    log_entry = f"{timestamp} | Utilisateur: {user} | Action: {action} | Statut: {status}\n"
+    with open(logfile, 'a') as f:
+        f.write(log_entry)
+
+def main_menu():
+    """
+    Menu interactif pour le coffre-fort numérique avec modes Admin et Utilisateur.
+    """
+    users = hash.read_users()
+    admin_password = "admin123"
+    current_user = None  # Variable pour stocker l'utilisateur connecté
+    
+    def admin_menu():
+        while True:
+            print("\nMenu Admin")
+            print("1. Consulter le journal")
+            print("2. Quitter le mode Admin")
+            choice = input("Choisissez une option : ")
+
+            if choice == "1":
+                try:
+                    with open("audit_log.txt", 'r') as log_file:
+                        print("\nJournal des actions :\n")
+                        print(log_file.read())
+                except FileNotFoundError:
+                    print("Aucun journal trouvé.")
+
+            elif choice == "2":
+                print("Retour au menu principal.")
+                break
+
+            else:
+                print("Option invalide. Veuillez réessayer.")
+
+    def user_menu():
+        nonlocal current_user  # Permet de modifier la variable globale
+        while True:
+            print(f"\nMenu Utilisateur ({current_user})")
+            print("1. Chiffrer et déchiffrer un fichier avec RSA")
+            print("2. Chiffrer et déchiffrer un fichier avec Cobra")
+            print("3. Authentification à double sens / generation certificat")
+            print("4. Verification certificat ")
+            print("5. Échange de clés diffie-Hellman")
+            print("6. Dépot de fichiers dans le coffre-fort ")
+            print("7. consultation de fichiers du coffre-fort ")
+            print("8. modification de fichiers du coffre-fort ")
+            print("9. suppression de fichiers du coffre-fort ")
+            print("10. Preuve integrite Hmac")
+            print("11. Block-chain ")
+            print("12. Déconnexion")
+            choice = input("Choisissez une option : ")
+
+            if choice == "1":
+                # Exemple d'opération : chiffrement
+                if chiffrer_rsa.maino():
+                    log_action(current_user, "Chiffrement&Dechiffrement de fichier RSA", "Succès")
+                else:
+                    log_action(current_user, "Chiffrement&Dechiffrement de fichier RSA", "Echec")
+                    print("------------")
+            elif choice == "2":
+                if cobra.main():
+                    log_action(current_user, "Chiffrement&Dechiffrement de fichier RSA", "Succès")
+                else:
+                    log_action(current_user, "Chiffrement&Dechiffrement de fichier RSA", "Echec")
+                    print("------------")
+            elif choice == "3":
+                double_sens.ensure_directories()
+                double_sens.manage_user_account(current_user)
+                log_action(current_user, "Generation de certificat & Ouverture session", "Succès")                
+                
+            elif choice == "4":
+                if double_sens.verify_user_certificate(current_user):
+                    log_action(current_user, "Verification certificat", "Succès")
+                else:
+                    log_action(current_user, "Verification certificat", "Echec")
+
+            elif choice == "5":
+                if double_sens.verify_user_certificate(current_user) == False:
+                        print("Erreur de certificat")
+                        continue
+                else:
+                    print("Échange de clé Diffie-Hellman en cours...")
+                user_path = os.path.join("users", current_user)  # Répertoire utilisateur
+                vault_path = os.path.join("vault")  # Répertoire du coffre-fort
+
+                try:
+                        shared_key = diffie.diffie_hellman_key_exchange_with_logs_and_save(current_user, vault_path, user_path)
+                        if shared_key:
+                            print(f"Clé secrète commune générée et enregistrée : {shared_key}")
+                        else:
+                            print("Une erreur est survenue pendant l'échange de clé.")
+                except Exception as e:
+                        print(f"Une erreur inattendue est survenue : {e}")
+            
+            elif choice == "6":
+                if double_sens.verify_user_certificate(current_user) == False:
+                    print("Erreur de certificat")
+                    print(f"Mr {current_user} vous devez demander une generation de certificat pour sécuriser vos fichiers")
+                    continue
+                else:
+                    print("Dépôt de fichiers dans le coffre-fort")
+                    file_path = input("Entrez le chemin du fichier à déposer : ")
+                    print(f"Chemin du fichier source : {file_path}")
+                    deposit_file_in_vault(file_path, current_user)
+                
+            elif choice == "7":
+                if double_sens.verify_user_certificate(current_user) == False:
+                    print("Erreur de certificat")
+                    print(f"Mr {current_user} vous devez demander une generation de certificat pour sécuriser vos fichiers")
+                    continue
+                else:
+                    files = list_files_in_vault(current_user)
+                    if files:  # Si des fichiers existent
+                        file_to_consult = input("Entrez le nom du fichier à consulter : ")
+                        if file_to_consult in files:
+                            consult_file_from_vault2(file_to_consult, current_user)
+                            log_action(current_user, "consultation fichier", "Succes")
+                        
+                        else:
+                            print("[ERREUR] Le fichier spécifié n'existe pas.")
+                    else:
+                        print("Aucun fichier disponible à consulter.")
+            
+            elif choice == "8":
+                if double_sens.verify_user_certificate(current_user) == False:
+                    print("Erreur de certificat")
+                    print(f"Mr {current_user} vous devez demander une generation de certificat pour sécuriser vos fichiers")
+                    continue
+                else:
+                    files = list_files_in_vault(current_user)
+                    if files:  # Si des fichiers existent
+                        file_to_consult = input("Entrez le nom du fichier à modifier : ")
+                        if file_to_consult in files:
+                            modify_file_in_vault(file_to_consult, current_user)
+                            log_action(current_user, "Modification fichier", "Succes")
+                        
+                        else:
+                            print("[ERREUR] Le fichier spécifié n'existe pas.")
+                    else:
+                        print("Aucun fichier disponible à consulter.")
+            
+            elif choice == "9":
+                if double_sens.verify_user_certificate(current_user) == False:
+                    print("Erreur de certificat")
+                    print(f"Mr {current_user} vous devez demander une generation de certificat pour sécuriser vos fichiers")
+                    continue
+                else:
+                    files = list_files_in_vault(current_user)
+                    if files:  # Si des fichiers existent
+                        file_to_consult = input("Entrez le nom du fichier à modifier : ")
+                        if file_to_consult in files:
+                            delete_file_from_vault(file_to_consult, current_user)
+                            log_action(current_user, "Suppression fichier", "Succes")
+                        
+                        else:
+                            print("[ERREUR] Le fichier spécifié n'existe pas.")
+                    else:
+                        print("Aucun fichier disponible à consulter.")
+            
+            elif choice == "10":
+                # Création du gestionnaire d'intégrité
+                vault_integrity = VaultIntegrityManager(current_user)
+    
+            print("\nMenu Intégrité")
+            print("1. Vérifier tous les fichiers")
+            print("2. Vérifier un fichier spécifique")
+            print("3. Voir le journal d'intégrité")
+            print("4. Retour")
+            
+            choice = input("Choix : ")
+            
+            if choice == "1":
+                results = vault_integrity.verify_all_files(key)
+                print("\nRésultats de la vérification:")
+                print(f"✓ {len(results['verified'])} fichiers vérifiés")
+                if results['failed']:
+                    print(f"✗ {len(results['failed'])} fichiers modifiés")
+                if results['errors']:
+                    print(f"! {len(results['errors'])} erreurs")
+                print("\nRapport détaillé sauvegardé dans integrity_report.txt")
+                
+            elif choice == "2":
+                file_name = input("Nom du fichier à vérifier : ")
+                is_valid, message = vault_integrity.verify_file_integrity(file_name, key)
+                print(f"Résultat : {'✓' if is_valid else '✗'} {message}")
+                
+            elif choice == "3":
+                try:
+                    with open(vault_integrity.integrity_log_path, 'r') as f:
+                        print("\n=== Journal d'intégrité ===")
+                        print(f.read())
+                except FileNotFoundError:
+                    print("Aucun journal trouvé")
+                    
+            elif choice == "4":
+                    break
+
+            elif choice == "11":
+                print("Notre super Blochain a implementer")
+                print("La blockchain est une technologie de stockage et de transmission d'informations, transparente, sécurisée, et fonctionnant sans organe central de contrôle.")
+            
+            elif choice == "12":
+                print(f"Déconnexion de {current_user}.")
+                log_action(current_user, "Déconnexion", "Succès")
+                current_user = None  # Réinitialiser la session utilisateur
+                break
+            else:
+                print("Option invalide. Veuillez réessayer.")
+
+    def create_user():
+        username = input("Entrez le nom d'utilisateur : ")
+
+        # Vérification si l'utilisateur existe déjà
+        if username in users or os.path.exists(os.path.join("users", username)):
+            print("Ce nom d'utilisateur existe déjà. Veuillez en choisir un autre.")
+            log_action(username, "Création de compte", "Échec - Utilisateur déjà existant")
+        else:
+            password = getpass.getpass("Entrez le mot de passe : ")  # Utiliser getpass pour masquer le mot de passe
+            hash.create_user(username, password)
+            public_key, private_key = chiffrer_rsa.generate_key_pair()
+            users[username] = {"public_key": public_key, "private_key": private_key}
+            print(f"Compte créé pour {username}.\nClé publique : {public_key}.")
+            user_dir = os.path.join("users", username)
+            os.makedirs(user_dir, exist_ok=True)  # Crée le dossier si nécessaire
+
+            # Sauvegarder les clés dans des fichiers
+            with open(os.path.join(user_dir, "public_key.txt"), 'w+') as pub_file:
+                pub_file.write(str(public_key))
+            with open(os.path.join(user_dir, "private_key.txt"), 'w+') as priv_file:
+                priv_file.write(str(private_key))
+            log_action(username, "Création de compte", "Succès")
+
+    while True:
+        print("\nMenu Principal")
+        print("1. Créer un compte utilisateur")
+        print("2. Connexion")
+        print("3. Mode Admin")
+        print("4. Quitter")
+        choice = input("Choisissez une option : ")
+
+        if choice == "1":
+            create_user()
+        elif choice == "2":
+            if not current_user:
+                username = input("Entrez le nom d'utilisateur : ")
+                password = getpass.getpass("Entrez le mot de passe : ")
+                # Authentification de l'utilisateur
+                if username in users and hash.authenticate_user(username, password):
+                    current_user = username
+                    print(f"Bienvenue, {current_user} !")
+                    log_action(current_user, "Connexion réussie", "Succès")
+                    user_menu()
+                else:
+                    print("Nom d'utilisateur ou mot de passe incorrect.")
+                    log_action(username, "Connexion échouée", "Échec")
+            else:
+                print(f"Vous êtes déjà connecté en tant que {current_user}.")
+        elif choice == "3":
+            password = input("Entrez le mot de passe Admin : ")
+            if password == admin_password:
+                admin_menu()
+            else:
+                print("Mot de passe incorrect.")
+        elif choice == "4":
+            print("Au revoir !")
+            break
+        else:
+            print("Option invalide. Veuillez réessayer.")
+
+if __name__ == "__main__":
+    main_menu()
