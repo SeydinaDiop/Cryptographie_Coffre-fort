@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+generated_crypto/
+demo_state/
+legacy_demo_state/
+ca/
+certificates/
+server_certificates/
+users.txt
+input.txt
+encrypted.bin
+decrypted.txt
